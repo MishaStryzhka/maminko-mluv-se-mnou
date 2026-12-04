@@ -669,3 +669,33 @@ test('Manual dispatch keeps the first tracking number and cannot dispatch held, 
     assert.equal(row.tracking_number, 'TEST123');
     assert.ok(row.shipped_at);
 });
+
+test('Carrier labels reserve only once, reprint, guard handover and sync actual delivery', async t => {
+    const f = await fixture(t);
+    const { liveLabelForOrder, refreshCarrierStatus, markOrderShipped } = await import('../api/_lib/db.js');
+    const number = f.order.orderNumber;
+    const tracking = 'NB1234567890U';
+    let creations = 0;
+    const carrier = async (row, id, previous) => {
+        if (!previous) creations++;
+        else assert.equal(previous, tracking);
+        return { file: 'test', tracking };
+    };
+    await liveLabelForOrder(number, carrier, f.options);
+    await liveLabelForOrder(number, carrier, f.options);
+    assert.equal(creations, 1);
+    assert.equal(await markOrderShipped(number, 'WRONG', f.options), false);
+    assert.equal(await markOrderShipped(number, tracking, f.options), true);
+    assert.equal(await refreshCarrierStatus(number, async () => ({statusID:'91', statusDescription:'Doručeno'}), f.options), true);
+    assert.equal(await refreshCarrierStatus(number, () => assert.fail(), f.options), false);
+    const [row] = await listOrdersForAdmin(1, {...f.options, orderNumber:number});
+    assert.equal(row.shipping_status, 'delivered');
+});
+test('An uncertain carrier result blocks duplicate submission and manual dispatch', async t => {
+    const f = await fixture(t);
+    const { liveLabelForOrder, markOrderShipped } = await import('../api/_lib/db.js');
+    const submit = fn => liveLabelForOrder(f.order.orderNumber, fn, f.options);
+    await assert.rejects(submit(async () => { throw new Error('timeout'); }), /timeout/);
+    await assert.rejects(submit(() => assert.fail()), {code:'LABEL_PENDING_RECONCILIATION'});
+    assert.equal(await markOrderShipped(f.order.orderNumber, 'OTHER', f.options), false);
+});

@@ -2,7 +2,8 @@
   "cleanUrls": true,
   "trailingSlash": false,
   "redirects": [{"source": "/cs", "destination": "/", "permanent": true}],
-  "rewrites": [{"source": "/admin/orders/:orderNumber", "destination": "/admin/orders"}],
+  "crons": [{"path": "/internal/carrier-sync", "schedule": "0 5 * * *"}],
+  "rewrites": [{"source": "/internal/carrier-sync", "destination": "/api/admin-orders?carrierSync=daily"}, {"source": "/admin/orders/:orderNumber", "destination": "/admin/orders"}],
   "functions": {
     "api/admin-orders.js": { "maxDuration": 60, "includeFiles": "{api/_lib/postsignum-root.pem,node_modules/@ibm/plex-sans/fonts/complete/woff/IBMPlexSans-{Regular,Bold}.woff}" },
     "api/stripe-webhook.js": { "includeFiles": "node_modules/@ibm/plex-sans/fonts/complete/woff/IBMPlexSans-{Regular,Bold}.woff" },

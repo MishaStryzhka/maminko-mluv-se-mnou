@@ -159,8 +159,14 @@ function render() {
         ? `${testRefund ? 'TEST · ' : ''}${refundCopy.title}` : t(titleKey);
     document.querySelector('.success-lead').textContent = refundCopy && !errorState
         ? `${testRefund ? `${t('testPaidCopy')} ` : ''}${refundCopy.copy}` : t(copyKey).replace('{amount}', price(order?.total_amount));
-    if (!errorState && paid && !testPaid && !refundCopy && !['sent', 'shipped', 'delivered'].includes(order.shipping_status)) {
+    if (!errorState && paid && !testPaid && !refundCopy && !['sent', 'shipped', 'delivered', 'returned'].includes(order.shipping_status)) {
         document.querySelector('.success-lead').textContent += ' ' + t('prepare');
+    }
+    if (!errorState && paid && !refundCopy && !testPaid) {
+        const steps = { sent: ['Zásilku jsme odeslali.', 'Посилку відправлено.'],
+            delivered: ['Zásilka byla doručena.', 'Посилку доставлено.'],
+            returned: ['Zásilka se vrátila odesílateli.', 'Посилка повернулася до відправника.'] };
+        if (steps[order.shipping_status]) document.querySelector('.success-lead').textContent += ' ' + steps[order.shipping_status][state.lang === 'uk' ? 1 : 0];
     }
     document.querySelector('.success-icon').classList.toggle('loading', !errorState && !refundCopy && !paid && !failed);
     document.querySelector('.success-card').hidden = !order || Boolean(errorState);
@@ -187,6 +193,14 @@ function render() {
         ? [order.pickup_point_name, order.pickup_point_zip].filter(Boolean).join(' · ')
         : [order?.address_street, order?.address_zip, order?.address_city].filter(Boolean).join(', ');
     document.querySelector('#shipping-price').textContent = order?.shipping_price != null ? t('shippingPrice') + ' · ' + price(order.shipping_price) : '';
+    const tracking = document.querySelector('#parcel-tracking');
+    if (tracking) {
+        tracking.hidden = !order?.tracking_number || !['sent', 'delivered', 'returned'].includes(order?.shipping_status);
+        if (!tracking.hidden) {
+            tracking.href = 'https://www.postaonline.cz/trackandtrace/-/zasilka/cislo?parcelNumbers=' + encodeURIComponent(order.tracking_number);
+            tracking.textContent = (state.lang === 'cs' ? 'Sledovat zásilku' : 'Відстежити посилку') + ' · ' + order.tracking_number;
+        }
+    }
     document.querySelector('#order-total').textContent = order ? price(order.total_amount) : '—';
 }
 

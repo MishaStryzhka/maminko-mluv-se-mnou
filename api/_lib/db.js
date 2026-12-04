@@ -77,6 +77,7 @@ export async function initializeOrderSchema(sql) {
         )
     `;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS admin_removed_at timestamptz`;
+    await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS carrier_request text, ADD COLUMN IF NOT EXISTS carrier_number text, ADD COLUMN IF NOT EXISTS carrier_status text, ADD COLUMN IF NOT EXISTS carrier_checked_at timestamptz`;
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS tracking_number text, ADD COLUMN IF NOT EXISTS shipped_at timestamptz`;
     // Existing GoPay-era databases need additive migrations as well.
     await sql`ALTER TABLE orders ADD COLUMN IF NOT EXISTS stripe_session_id text`;
@@ -425,6 +426,7 @@ export async function findOrderByPublicToken(orderNumber, publicToken, options =
     const rows = await sql`
         SELECT order_number, created_at, lang, product_code, product_name, product_price,
                currency, shipping_method, shipping_price, shipping_status,
+               CASE WHEN shipping_status IN ('sent', 'delivered', 'returned') THEN tracking_number END AS tracking_number,
                pickup_point_name, pickup_point_zip, pickup_point_address,
                address_street, address_city, address_zip, address_country,
                total_amount, payment_status, payment_test_mode, gopay_state, stripe_payment_status, paid_at,
@@ -474,6 +476,7 @@ export async function markOrderShipped(orderNumber, trackingNumber, options = {}
         UPDATE orders SET shipping_status = 'sent', tracking_number = ${trackingNumber},
                           shipped_at = now(), updated_at = now()
         WHERE order_number = ${orderNumber} AND shipping_status = 'ready'
+          AND (carrier_request IS NULL OR carrier_number = ${trackingNumber})
           AND payment_status = 'paid' AND NOT payment_test_mode
           AND NOT stripe_refund_hold AND stripe_refunds = '{}'::jsonb
           AND NOT EXISTS (SELECT 1 FROM stripe_refund_evidence r
@@ -483,7 +486,7 @@ export async function markOrderShipped(orderNumber, trackingNumber, options = {}
     `;
     if (rows.length) return true;
     const existing = await sql`SELECT order_number FROM orders WHERE order_number = ${orderNumber}
-        AND shipping_status IN ('sent', 'delivered') AND tracking_number = ${trackingNumber}`;
+        AND shipping_status IN ('sent', 'delivered', 'returned') AND tracking_number = ${trackingNumber}`;
     return existing.length > 0;
 }
 
@@ -511,7 +514,7 @@ export async function listOrdersForAdmin(limit = 100, options = {}) {
     const sql = options.sql || getSql();
     const safeLimit = Math.max(1, Math.min(Number(limit) || 100, 200));
     return sql`
-        SELECT order_number, tracking_number, shipped_at, created_at, updated_at, lang, product_code, product_name,
+        SELECT order_number, carrier_request, carrier_number, carrier_status, carrier_checked_at, tracking_number, shipped_at, created_at, updated_at, lang, product_code, product_name,
                product_price, currency, customer_name, customer_email, customer_phone,
                shipping_method, shipping_price, shipping_status,
                pickup_point_id, pickup_point_name, pickup_point_zip, pickup_point_address,
@@ -581,4 +584,65 @@ export async function previewLabelForOrder(number, createLabel, separateSample =
     const { file, tracking } = label;
     await sql`UPDATE balikovna_preview_labels SET pdf = ${file}, tracking = ${tracking} WHERE order_number = ${key}`;
     return file;
+}
+
+export async function liveLabelForOrder(number, createLabel, options = {}) {
+    await (options.ensureSchema || ensureSchema)();
+    const sql = options.sql || getSql();
+    const requestId = randomUUID();
+    const [order] = await sql`UPDATE orders SET carrier_request = ${requestId}
+        WHERE order_number = ${number} AND carrier_request IS NULL AND admin_removed_at IS NULL
+          AND shipping_status = 'ready' AND payment_status = 'paid' AND NOT payment_test_mode
+          AND NOT stripe_refund_hold AND stripe_refunds = '{}'::jsonb
+          AND NOT EXISTS (SELECT 1 FROM stripe_refund_evidence r WHERE
+              r.payment_intent_id = orders.stripe_payment_intent_id AND r.payment_test_mode = orders.payment_test_mode)
+        RETURNING *`;
+    if (!order) {
+        const [previous] = await sql`SELECT carrier_number, carrier_request FROM orders WHERE order_number = ${number}
+            AND NOT payment_test_mode AND admin_removed_at IS NULL`;
+        if (previous?.carrier_number) return createLabel(null, previous.carrier_request, previous.carrier_number);
+        if (previous?.carrier_request) throw Object.assign(new Error('Check carrier submission'), { code: 'LABEL_PENDING_RECONCILIATION' });
+        return null;
+    }
+    let result;
+    try {
+        result = await createLabel(order, requestId);
+    } catch (error) {
+        if (error.tracking) {
+            await sql`UPDATE orders SET carrier_number = ${error.tracking} WHERE carrier_request = ${requestId} AND order_number = ${number}`;
+        } else if (error.rejected) {
+            await sql`UPDATE orders SET carrier_request = NULL WHERE carrier_request = ${requestId} AND order_number = ${number}`;
+        }
+        throw error;
+    }
+    await sql`UPDATE orders SET carrier_number = ${result.tracking} WHERE carrier_request = ${requestId} AND order_number = ${number}`;
+    return result;
+}
+
+export async function refreshCarrierStatus(number, lookup, options = {}) {
+    await (options.ensureSchema || ensureSchema)();
+    const sql = options.sql || getSql();
+    const [order] = await sql`UPDATE orders SET carrier_checked_at = now() WHERE order_number = ${number}
+        AND shipping_status = 'sent' AND NOT payment_test_mode AND admin_removed_at IS NULL
+        AND tracking_number ~ '^[A-Z0-9]{1,13}$'
+        AND (carrier_checked_at IS NULL OR carrier_checked_at < now() - interval '30 minutes')
+        RETURNING tracking_number`;
+    if (!order) return false;
+    const status = await lookup(order.tracking_number);
+    const description = String(status.statusDescription || status.statusID).slice(0, 300);
+    const delivered = status.statusID === '91' || /^(doručeno|zásilka byla doručena adresátovi)[.!]?$/i.test(description.trim());
+    const returned = status.statusID === '9V' || /^(vráceno odesílateli|zásilka byla vrácena odesílateli)[.!]?$/i.test(description.trim());
+    await sql`UPDATE orders SET carrier_status = ${description},
+        shipping_status = CASE WHEN ${returned} THEN 'returned' WHEN ${delivered} THEN 'delivered' ELSE shipping_status END
+        WHERE order_number = ${number} AND tracking_number = ${order.tracking_number} AND shipping_status = 'sent'`;
+    return true;
+}
+
+export async function outstandingCarrierOrders(limit) {
+    await ensureSchema();
+    const sql = getSql();
+    return sql`SELECT order_number FROM orders WHERE shipping_status = 'sent' AND NOT payment_test_mode
+        AND admin_removed_at IS NULL AND tracking_number ~ '^[A-Z0-9]{1,13}$'
+        AND (carrier_checked_at IS NULL OR carrier_checked_at < now() - interval '30 minutes')
+        ORDER BY carrier_checked_at NULLS FIRST, shipped_at LIMIT ${limit}`;
 }

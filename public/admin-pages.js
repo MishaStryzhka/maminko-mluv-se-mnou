@@ -83,7 +83,7 @@ function refundAmounts(order) {
 
 function shippingLabel(status) {
     return {
-        ready: 'K ODESLÁNÍ', not_ready: 'ČEKÁ', sent: 'ODESLÁNO', delivered: 'DORUČENO', cancelled: 'ZRUŠENO',
+        ready: 'K ODESLÁNÍ', not_ready: 'ČEKÁ', sent: 'ODESLÁNO', delivered: 'DORUČENO', returned: 'VRÁCENO', cancelled: 'ZRUŠENO',
         refund_hold: 'POZASTAVENO · VRATKA',
     }[status] || String(status || '—').toUpperCase();
 }
@@ -175,7 +175,7 @@ function appendPaymentStatus(container, order) {
 
 function appendShippingStatus(container, order) {
     const hold = order.payment?.refund?.hold;
-    const status = hold && !['sent', 'delivered'].includes(order.shipping?.status)
+    const status = hold && !['sent', 'delivered', 'returned'].includes(order.shipping?.status)
         ? 'refund_hold' : order.shipping?.status;
     container.appendChild(badge('shipping', status));
     if (hold) {
@@ -258,6 +258,7 @@ async function loadOrders(renderer) {
         return;
     }
     if (!response.ok) throw new Error('Objednávky se nepodařilo načíst.');
+    state.liveLabels = data.liveLabels === true;
     state.testLabels = data.testLabels === true;
     state.orders = Array.isArray(data.orders) ? data.orders : [];
     renderer();
@@ -443,7 +444,33 @@ function visibleInReadyQueue(order) {
 }
 
 function trackingCell(order) {
-    if (!visibleInReadyQueue(order)) return cell(order.shipping?.trackingNumber, order.shipping?.shippedAt ? dateLabel(order.shipping.shippedAt) : '');
+    if (!visibleInReadyQueue(order)) {
+        const tracking = order.shipping?.trackingNumber;
+        const td = cell(tracking, order.shipping?.carrierStatus || (order.shipping?.shippedAt ? dateLabel(order.shipping.shippedAt) : ''),
+            tracking ? 'https://www.postaonline.cz/trackandtrace/-/zasilka/cislo?parcelNumbers=' + encodeURIComponent(tracking) : null);
+        if (state.liveLabels && order.shipping?.carrierNumber) appendLabelButton(td, order, true);
+        if (state.liveLabels && tracking && order.shipping?.status === 'sent') {
+            const check = document.createElement('button');
+            check.className = 'detail-button';
+            check.textContent = 'Ověřit stav zásilky';
+            check.onclick = async () => {
+                check.disabled = true;
+                const result = document.querySelector('#shipping-result');
+                try {
+                    const response = await fetch('/api/admin-orders', { method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-Order-Action': 'carrier-status' },
+                        body: JSON.stringify({ orderNumber: order.orderNumber }) });
+                    if (!response.ok) throw new Error();
+                    const data = await response.json();
+                    await loadOrders(renderShippingPage);
+                    showMessage(result, data.refreshed ? 'Stav zásilky byl aktualizován.' : 'Další ověření je možné po 30 minutách.');
+                } catch { showMessage(result, 'Stav zásilky se nepodařilo ověřit.'); }
+                finally { check.disabled = false; }
+            };
+            td.appendChild(check);
+        }
+        return td;
+    }
     const td = document.createElement('td');
     const form = document.createElement('form');
     form.className = 'dispatch-form';
@@ -451,6 +478,8 @@ function trackingCell(order) {
     label.textContent = 'Podací číslo';
     const input = document.createElement('input');
     input.required = true;
+    input.value = order.shipping?.carrierNumber || '';
+    input.readOnly = Boolean(input.value);
     input.maxLength = 64;
     input.pattern = '[A-Za-z0-9][A-Za-z0-9\\-]{0,63}';
     label.appendChild(input);
@@ -482,99 +511,109 @@ function trackingCell(order) {
     const disclosure = document.createElement('details');
     disclosure.className = 'dispatch-entry';
     const summary = document.createElement('summary');
-    summary.textContent = 'Zadat podací číslo';
+    summary.textContent = input.value ? 'Potvrdit předání Balíkovně' : 'Zadat podací číslo';
     disclosure.append(summary, form);
-    if (state.testLabels) {
-        const print = document.createElement('button');
-        print.type = 'button';
-        print.className = 'detail-button';
-        let separateSample = false;
-        print.textContent = 'Vytisknout štítek (test)';
-        print.addEventListener('click', async () => {
-            const dialog = document.querySelector('#shipping-label');
-            const frame = dialog.querySelector('#label-frame');
-            const status = dialog.querySelector('#label-status');
-            const download = dialog.querySelector('#label-download');
-            const share = dialog.querySelector('#label-share');
-            const printPdf = dialog.querySelector('#label-print');
-            const session = new AbortController();
-            let url;
-            dialog.querySelector('#label-order').textContent = order.orderNumber;
-            status.textContent = 'Načítáme štítek…';
-            dialog.querySelector('#label-close').onclick = () => dialog.close();
-            dialog.addEventListener('close', () => {
-                session.abort();
-                frame.onload = null;
-                frame.removeAttribute('src');
-                frame.hidden = true;
-                share.hidden = true;
-                share.onclick = null;
-                printPdf.disabled = true;
-                printPdf.onclick = null;
-                download.hidden = true;
-                download.removeAttribute('href');
-                if (url) URL.revokeObjectURL(url);
-                print.disabled = false;
-                print.focus();
-            }, { once: true });
-            dialog.showModal();
-            print.disabled = true;
-            try {
-                const response = await fetch('/api/admin-orders', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Order-Action': 'print-label' },
-                    body: JSON.stringify({ orderNumber: order.orderNumber, separateSample }), signal: session.signal,
-                });
-                if (!response.ok) {
-                    const { error } = await readJson(response);
-                    if (error === 'LABEL_PENDING_RECONCILIATION' && !separateSample) {
-                        separateSample = true;
-                        print.textContent = 'Vytisknout samostatný zkušební štítek';
-                    }
-                    if (error === 'LABEL_PENDING_RECONCILIATION') throw new Error('Čeká se na ověření předchozího podání. Další zásilka nebyla vytvořena.');
-                    if (error === 'BALIKOVNA_TLS_CERTIFICATE') throw new Error('Testovací server Balíkovny se nepodařilo ověřit. Zkontrolujte certifikát serveru.');
-                    if (/^BALIKOVNA_(HTTP_\d{3}|RESULT_\d+|NO_PDF)$/.test(error)) throw new Error('Balíkovna nevrátila štítek (' + error + ').');
-                    throw new Error();
-                }
-                const blob = await response.blob();
-                if (session.signal.aborted || !dialog.open) return;
-                const file = new File([blob], 'TEST-' + order.orderNumber + '.pdf', { type: 'application/pdf' });
-                url = URL.createObjectURL(file);
-                download.href = url;
-                download.download = file.name;
-                download.hidden = false;
-                share.hidden = false;
-                share.onclick = async () => {
-                    if (!navigator.canShare?.({ files: [file] })) {
-                        download.click();
-                        status.textContent = 'PDF bylo připraveno ke stažení. Můžete ho přiložit ke zprávě.';
-                        return;
-                    }
-                    try {
-                        await navigator.share({ files: [file], title: 'Testovací štítek ' + order.orderNumber });
-                    } catch (error) {
-                        if (error.name !== 'AbortError' && !session.signal.aborted) status.textContent = 'Pro sdílení si stáhněte PDF.';
-                    }
-                };
-                printPdf.onclick = () => {
-                    try {
-                        frame.contentWindow.focus();
-                        frame.contentWindow.print();
-                    } catch {
-                        status.textContent = 'Stáhněte PDF a vytiskněte ho v prohlížeči PDF.';
-                    }
-                };
-                frame.onload = () => { printPdf.disabled = false; };
-                frame.hidden = false;
-                frame.src = url;
-                status.textContent = '';
-            } catch (error) {
-                if (!session.signal.aborted) status.textContent = error.message || 'Testovací štítek není dostupný. Zkontrolujte stav požadavku u Balíkovny.';
-            }
-        });
-        td.appendChild(print);
+    if (state.liveLabels && readyToShip(order)) {
+        if (order.shipping.carrierPending) return cell('Podání čeká na ověření u Balíkovny');
+        appendLabelButton(td, order, true);
     }
+    if (state.testLabels && (!state.liveLabels || order.payment?.testMode)) appendLabelButton(td, order, false);
     if (readyToShip(order)) td.appendChild(disclosure);
     return td;
+}
+
+function appendLabelButton(td, order, live) {
+    const print = document.createElement('button');
+    print.type = 'button';
+    print.className = 'detail-button';
+    let separateSample = false;
+    print.textContent = live ? (order.shipping.carrierNumber ? 'Vytisknout štítek' : 'Vytvořit zásilku a štítek') : 'Vytisknout štítek (test)';
+    print.addEventListener('click', async () => {
+        if (live && !order.shipping.carrierNumber && !window.confirm('Vytvořit skutečnou zásilku Balíkovny pro objednávku ' + order.orderNumber + '?')) return;
+        const dialog = document.querySelector('#shipping-label');
+        const frame = dialog.querySelector('#label-frame');
+        const status = dialog.querySelector('#label-status');
+        const download = dialog.querySelector('#label-download');
+        const share = dialog.querySelector('#label-share');
+        const printPdf = dialog.querySelector('#label-print');
+        const session = new AbortController();
+        let url;
+        dialog.querySelector('#label-title').textContent = live ? 'Přepravní štítek' : 'Testovací štítek';
+        dialog.querySelector('#label-order').textContent = order.orderNumber;
+        status.textContent = 'Načítáme štítek…';
+        dialog.querySelector('#label-close').onclick = () => dialog.close();
+        dialog.addEventListener('close', () => {
+            session.abort();
+            frame.onload = null;
+            frame.removeAttribute('src');
+            frame.hidden = true;
+            share.hidden = true;
+            share.onclick = null;
+            printPdf.disabled = true;
+            printPdf.onclick = null;
+            download.hidden = true;
+            download.removeAttribute('href');
+            if (url) URL.revokeObjectURL(url);
+            print.disabled = false;
+            print.focus();
+            if (live) loadOrders(renderShippingPage);
+        }, { once: true });
+        dialog.showModal();
+        print.disabled = true;
+        try {
+            const response = await fetch('/api/admin-orders', {
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Order-Action': live ? 'live-label' : 'print-label' },
+                body: JSON.stringify({ orderNumber: order.orderNumber, separateSample }), signal: session.signal,
+            });
+            if (!response.ok) {
+                const { error } = await readJson(response);
+                if (error === 'LABEL_PENDING_RECONCILIATION' && !live && !separateSample) {
+                    separateSample = true;
+                    print.textContent = 'Vytisknout samostatný zkušební štítek';
+                }
+                if (error === 'LABEL_PENDING_RECONCILIATION') throw new Error('Čeká se na ověření předchozího podání. Další zásilka nebyla vytvořena.');
+                if (error === 'BALIKOVNA_INVALID_ADDRESS') throw new Error('Zkontrolujte telefon, adresu nebo kód výdejního místa.');
+                if (error === 'BALIKOVNA_TLS_CERTIFICATE') throw new Error('Server Balíkovny se nepodařilo ověřit. Zkontrolujte certifikát serveru.');
+                if (/^BALIKOVNA_(HTTP_\d{3}|RESULT_\d+|NO_PDF)$/.test(error)) throw new Error('Balíkovna nevrátila štítek (' + error + ').');
+                throw new Error();
+            }
+            const blob = await response.blob();
+            if (session.signal.aborted || !dialog.open) return;
+            const file = new File([blob], (live ? 'Balikovna-' : 'TEST-') + order.orderNumber + '.pdf', { type: 'application/pdf' });
+            url = URL.createObjectURL(file);
+            download.href = url;
+            download.download = file.name;
+            download.hidden = false;
+            share.hidden = false;
+            share.onclick = async () => {
+                if (!navigator.canShare?.({ files: [file] })) {
+                    download.click();
+                    status.textContent = 'PDF bylo připraveno ke stažení. Můžete ho přiložit ke zprávě.';
+                    return;
+                }
+                try {
+                    await navigator.share({ files: [file], title: 'Štítek ' + order.orderNumber });
+                } catch (error) {
+                    if (error.name !== 'AbortError' && !session.signal.aborted) status.textContent = 'Pro sdílení si stáhněte PDF.';
+                }
+            };
+            printPdf.onclick = () => {
+                try {
+                    frame.contentWindow.focus();
+                    frame.contentWindow.print();
+                } catch {
+                    status.textContent = 'Stáhněte PDF a vytiskněte ho v prohlížeči PDF.';
+                }
+            };
+            frame.onload = () => { printPdf.disabled = false; };
+            frame.hidden = false;
+            frame.src = url;
+            status.textContent = '';
+        } catch (error) {
+            if (!session.signal.aborted) status.textContent = error.message || 'Štítek není dostupný. Zkontrolujte stav požadavku u Balíkovny.';
+        }
+    });
+    td.appendChild(print);
 }
 
 const shippingFilters = document.querySelectorAll('[data-shipping-filter]');
@@ -591,6 +630,7 @@ function renderShippingPage() {
     setText('#ship-ready', ready);
     setText('#ship-sent', sent);
     setText('#ship-delivered', delivered);
+    setText('#ship-returned', state.orders.filter(order => order.shipping?.status === 'returned').length);
 
     const body = document.querySelector('#shipping-body');
     const empty = document.querySelector('#shipping-empty');
@@ -599,7 +639,11 @@ function renderShippingPage() {
     const orders = state.orders.filter(order => state.shippingFilter === 'ready'
         ? visibleInReadyQueue(order) : order.shipping?.status === state.shippingFilter);
     const hint = document.querySelector('#dispatch-hint');
-    if (hint) hint.hidden = state.shippingFilter !== 'ready';
+    if (hint) {
+        hint.hidden = state.shippingFilter !== 'ready';
+        hint.textContent = state.liveLabels ? 'Vytvořte štítek. Po předání balíku potvrďte odeslání.' :
+            'Ruční podání. Po předání balíku zadejte podací číslo.' + (state.testLabels ? ' Testovací štítek slouží pouze ke zkoušce tisku.' : '');
+    }
     if (empty) empty.hidden = orders.length > 0;
     orders.forEach((order) => {
         const tr = document.createElement('tr');

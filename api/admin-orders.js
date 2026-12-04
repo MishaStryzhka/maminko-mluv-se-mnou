@@ -1,5 +1,5 @@
-import { createTestLabel, testLabelsEnabled } from './_lib/balikovna-label.js';
-import { previewLabelForOrder } from './_lib/db.js';
+import { createTestLabel, testLabelsEnabled, liveConfig, liveLabel, currentStatus } from './_lib/balikovna-label.js';
+import { previewLabelForOrder, liveLabelForOrder, refreshCarrierStatus, outstandingCarrierOrders } from './_lib/db.js';
 import { getAdminSession } from './_lib/admin-auth.js';
 import { randomUUID } from 'node:crypto';
 import { claimPaidConfirmation, releaseConfirmationClaim, markConfirmationSent, markOrderShipped, removeOrderFromAdmin, listOrdersForAdmin } from './_lib/db.js';
@@ -24,6 +24,8 @@ export function mapOrder(row) {
         },
         shipping: {
             method: row.shipping_method,
+            carrierNumber: row.carrier_number, carrierPending: Boolean(row.carrier_request && !row.carrier_number),
+            carrierStatus: row.carrier_status, checkedAt: row.carrier_checked_at,
             trackingNumber: row.tracking_number,
             shippedAt: row.shipped_at,
             price: row.shipping_price,
@@ -71,6 +73,16 @@ export default async function handler(req, res) {
     }
 
     try {
+        if (req.method === 'GET' && req.query?.carrierSync === 'daily') {
+            if (!process.env.CRON_SECRET || req.headers.authorization !== 'Bearer ' + process.env.CRON_SECRET) {
+                return res.status(401).end();
+            }
+            if (!liveConfig()) return res.status(200).json({ active: false });
+            const rows = await outstandingCarrierOrders(8);
+            const results = await Promise.allSettled(rows.map(row => refreshCarrierStatus(row.order_number, currentStatus)));
+            const failed = results.filter(result => result.status === 'rejected').length;
+            return res.status(failed ? 502 : 200).json({ checked: results.filter(result => result.value === true).length, failed });
+        }
         const user = await getAdminSession(req);
         if (!user) return res.status(401).json({ error: 'UNAUTHORIZED' });
         if (!['admin', 'sales', 'accountant'].includes(user.role)) {
@@ -86,6 +98,21 @@ export default async function handler(req, res) {
                 return removed ? res.status(200).json({ removed }) : res.status(409).json({ error: 'ORDER_NOT_REMOVABLE' });
             }
             if (!['admin', 'sales'].includes(user.role)) return res.status(403).json({ error: 'FORBIDDEN' });
+            if (['live-label', 'carrier-status'].includes(req.headers['x-order-action'])) {
+                if (!liveConfig()) return res.status(503).json({ error: 'LABEL_DISABLED' });
+                const number = req.body?.orderNumber;
+                if (typeof number !== 'string' || !/^MAM-[A-Z0-9-]{1,55}$/.test(number)) return res.status(400).end();
+                if (req.headers['x-order-action'] === 'carrier-status') {
+                    const refreshed = await refreshCarrierStatus(number, currentStatus);
+                    return res.status(200).json({ refreshed });
+                }
+                const label = await liveLabelForOrder(number, liveLabel);
+                if (!label) return res.status(409).json({ error: 'ORDER_NOT_READY' });
+                res.setHeader('Content-Type', 'application/pdf');
+                res.setHeader('Content-Disposition', `inline; filename="Balikovna-${number}.pdf"`);
+                res.setHeader('X-Parcel-Number', label.tracking);
+                return res.status(200).send(Buffer.from(label.file, 'base64'));
+            }
             if (req.headers['x-order-action'] === 'print-label') {
                 if (!testLabelsEnabled()) return res.status(503).json({ error: 'LABEL_DISABLED' });
                 const number = req.body?.orderNumber;
@@ -135,9 +162,10 @@ export default async function handler(req, res) {
 
         const limit = Number(req.query?.limit || 100);
         const rows = await listOrdersForAdmin(limit);
-        return res.status(200).json({ orders: rows.map(mapOrder), testLabels: testLabelsEnabled() && user.role !== 'accountant' });
+        return res.status(200).json({ orders: rows.map(mapOrder), liveLabels: Boolean(liveConfig()) && user.role !== 'accountant', testLabels: testLabelsEnabled() && user.role !== 'accountant' });
     } catch (error) {
         console.error('Admin orders failed', /^[A-Z0-9_]+$/.test(error?.code || '') ? error.code : 'ADMIN_ORDERS_FAILED');
+        if (error?.code === 'BALIKOVNA_INVALID_ADDRESS') return res.status(422).json({ error: error.code });
         if (error?.code === 'LABEL_PENDING_RECONCILIATION') return res.status(409).json({ error: error.code });
         if (/^BALIKOVNA_(HTTP_\d{3}|RESULT_\d+|TLS_CERTIFICATE|NO_PDF)$/.test(error?.code || '')) {
             return res.status(502).json({ error: error.code });

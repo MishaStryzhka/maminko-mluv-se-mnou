@@ -512,6 +512,7 @@ function trackingCell(order) {
                         print.textContent = 'Vytisknout samostatný zkušební štítek';
                     }
                     if (error === 'LABEL_PENDING_RECONCILIATION') throw new Error('Čeká se na ověření předchozího podání. Další zásilka nebyla vytvořena.');
+                    if (error === 'BALIKOVNA_TLS_CERTIFICATE') throw new Error('Testovací server Balíkovny se nepodařilo ověřit. Zkontrolujte certifikát serveru.');
                     if (/^BALIKOVNA_(HTTP_\d{3}|RESULT_\d+|NO_PDF)$/.test(error)) throw new Error('Balíkovna nevrátila štítek (' + error + ').');
                     throw new Error();
                 }

@@ -139,7 +139,7 @@ export default async function handler(req, res) {
     } catch (error) {
         console.error('Admin orders failed', /^[A-Z0-9_]+$/.test(error?.code || '') ? error.code : 'ADMIN_ORDERS_FAILED');
         if (error?.code === 'LABEL_PENDING_RECONCILIATION') return res.status(409).json({ error: error.code });
-        if (/^BALIKOVNA_(HTTP_\d{3}|RESULT_\d+|NO_PDF)$/.test(error?.code || '')) {
+        if (/^BALIKOVNA_(HTTP_\d{3}|RESULT_\d+|TLS_CERTIFICATE|NO_PDF)$/.test(error?.code || '')) {
             return res.status(502).json({ error: error.code });
         }
         if (error?.code === 'DATABASE_NOT_CONFIGURED') {

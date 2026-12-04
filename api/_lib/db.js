@@ -546,7 +546,9 @@ export async function previewLabelForOrder(number, createLabel, separateSample =
         order_number text PRIMARY KEY, pdf text, tracking text
     )`;
     await sql`ALTER TABLE balikovna_preview_labels ADD COLUMN IF NOT EXISTS request_id text`;
-    const key = separateSample ? 'sample:' + number : number;
+    const key = process.env.VERCEL_ENV === 'production'
+        ? 'production-test:' + number
+        : separateSample ? 'sample:' + number : number;
     const [cached] = await sql`SELECT pdf FROM balikovna_preview_labels WHERE order_number = ${key}`;
     if (cached && !cached.pdf) {
         const error = new Error('Check previous request before resubmitting');

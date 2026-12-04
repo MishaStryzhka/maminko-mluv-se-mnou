@@ -1,11 +1,11 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 
 export function testLabelsEnabled() {
-    return process.env.VERCEL_ENV === 'preview' &&
+    return ['preview', 'production'].includes(process.env.VERCEL_ENV) &&
         Boolean(process.env.BALIKOVNA_TEST_TOKEN && process.env.BALIKOVNA_TEST_SECRET);
 }
 
-// Preview must never send customer or order data to the carrier.
+// Test labels use the same synthetic fixture on both deployments.
 export async function createTestLabel(requestId) {
     const body = JSON.stringify({
         parcelServiceHeader: {
@@ -37,6 +37,7 @@ export async function createTestLabel(requestId) {
     }).catch(error => {
         const reason = error.cause?.code || error.name;
         console.error('Balikovna sandbox transport', requestId, String(reason).slice(0, 64));
+        if (reason === 'SELF_SIGNED_CERT_IN_CHAIN') error.code = 'BALIKOVNA_TLS_CERTIFICATE';
         throw error;
     });
     if (!response.ok) {

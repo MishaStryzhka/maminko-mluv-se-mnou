@@ -6,7 +6,7 @@ export function testLabelsEnabled() {
 }
 
 // Preview must never send customer or order data to the carrier.
-export async function createTestLabel() {
+export async function createTestLabel(requestId) {
     const body = JSON.stringify({
         parcelServiceHeader: {
             parcelServiceHeaderCom: {
@@ -17,7 +17,7 @@ export async function createTestLabel() {
             printParams: { idForm: 101 },
         },
         parcelServiceData: {
-            parcelParams: { recordID: randomUUID(), prefixParcelCode: 'NB', weight: '0.5', notePrint: 'TEST - NEODESILAT' },
+            parcelParams: { recordID: requestId, prefixParcelCode: 'NB', weight: '0.5', notePrint: 'TEST - NEODESILAT' },
             parcelServices: ['S'],
             parcelAddress: { firstName: 'Test', surname: 'Testovací', emailAddress: 'test@example.invalid',
                 address: { zipCode: '19080' } },
@@ -28,12 +28,16 @@ export async function createTestLabel() {
     const nonce = randomUUID();
     const key = Buffer.from(process.env.BALIKOVNA_TEST_SECRET, 'base64');
     const signature = createHmac('sha256', key).update([hash, time, nonce].join(';')).digest('base64');
-    const response = await fetch('https://b2b-test.postaonline.cz:444/restservices/ZSKService/v1/parcelService', {
+    const response = await fetch('https://b2b-test.postaonline.cz:444/restservices/ZSKService/v1/parcelService?idContract=256712001', {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(25000),
         headers: { 'Content-Type': 'application/json', 'Api-Token': process.env.BALIKOVNA_TEST_TOKEN,
             'Authorization-Content-SHA256': hash, 'Authorization-Timestamp': time,
             Authorization: `CP-HMAC-SHA256 nonce="${nonce}", signature="${signature}"` },
         body,
+    }).catch(error => {
+        const reason = error.cause?.code || error.name;
+        console.error('Balikovna sandbox transport', requestId, String(reason).slice(0, 64));
+        throw error;
     });
     if (!response.ok) {
         const error = new Error('Carrier request failed');
@@ -47,6 +51,7 @@ export async function createTestLabel() {
     if (typeof file !== 'string' || !Buffer.from(file, 'base64').subarray(0, 5).equals(Buffer.from('%PDF-')) || !tracking) {
         const error = new Error('Carrier label unavailable');
         const code = header?.resultParcelData?.[0]?.parcelStateResponse?.[0]?.responseCode ?? header?.resultHeader?.responseCode;
+        console.error('Balikovna sandbox result', requestId, header?.resultHeader, header?.resultParcelData?.[0]?.parcelStateResponse, header?.responsePrintParams?.printParamsResponse);
         error.code = Number.isInteger(code) ? 'BALIKOVNA_RESULT_' + code : 'BALIKOVNA_NO_PDF';
         throw error;
     }

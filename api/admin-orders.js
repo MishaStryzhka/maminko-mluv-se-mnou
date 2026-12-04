@@ -90,7 +90,7 @@ export default async function handler(req, res) {
                 if (!testLabelsEnabled()) return res.status(503).json({ error: 'LABEL_DISABLED' });
                 const number = req.body?.orderNumber;
                 if (typeof number !== 'string' || !/^MAM-[A-Z0-9-]{1,55}$/.test(number)) return res.status(400).end();
-                const file = await previewLabelForOrder(number, createTestLabel);
+                const file = await previewLabelForOrder(number, createTestLabel, req.body?.separateSample === true);
                 if (!file) return res.status(409).json({ error: 'CHECK_LABEL_STATUS' });
                 res.setHeader('Content-Type', 'application/pdf');
                 res.setHeader('Content-Disposition', `inline; filename="TEST-${number}.pdf"`);

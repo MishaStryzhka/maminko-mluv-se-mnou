@@ -488,6 +488,7 @@ function trackingCell(order) {
         const print = document.createElement('button');
         print.type = 'button';
         print.className = 'detail-button';
+        let separateSample = false;
         print.textContent = 'Vytisknout štítek (test)';
         print.addEventListener('click', async () => {
             const preview = window.open('about:blank', '_blank');
@@ -502,10 +503,14 @@ function trackingCell(order) {
             try {
                 const response = await fetch('/api/admin-orders', {
                     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Order-Action': 'print-label' },
-                    body: JSON.stringify({ orderNumber: order.orderNumber }),
+                    body: JSON.stringify({ orderNumber: order.orderNumber, separateSample }),
                 });
                 if (!response.ok) {
                     const { error } = await readJson(response);
+                    if (error === 'LABEL_PENDING_RECONCILIATION' && !separateSample) {
+                        separateSample = true;
+                        print.textContent = 'Vytisknout samostatný zkušební štítek';
+                    }
                     if (error === 'LABEL_PENDING_RECONCILIATION') throw new Error('Čeká se na ověření předchozího podání. Další zásilka nebyla vytvořena.');
                     if (/^BALIKOVNA_(HTTP_\d{3}|RESULT_\d+|NO_PDF)$/.test(error)) throw new Error('Balíkovna nevrátila štítek (' + error + ').');
                     throw new Error();

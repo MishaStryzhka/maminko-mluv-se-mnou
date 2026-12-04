@@ -549,13 +549,18 @@ export async function previewLabelForOrder(number, createLabel, separateSample =
     const key = process.env.VERCEL_ENV === 'production'
         ? 'production-test:' + number
         : separateSample ? 'sample:' + number : number;
-    const [cached] = await sql`SELECT pdf FROM balikovna_preview_labels WHERE order_number = ${key}`;
-    if (cached && !cached.pdf) {
+    const [cached] = await sql`SELECT pdf, tracking, request_id FROM balikovna_preview_labels WHERE order_number = ${key}`;
+    if (cached?.pdf) return cached.pdf;
+    if (cached?.tracking) {
+        const { file } = await createLabel(cached.request_id, cached.tracking);
+        await sql`UPDATE balikovna_preview_labels SET pdf = ${file} WHERE order_number = ${key} AND tracking = ${cached.tracking}`;
+        return file;
+    }
+    if (cached) {
         const error = new Error('Check previous request before resubmitting');
         error.code = 'LABEL_PENDING_RECONCILIATION';
         throw error;
     }
-    if (cached) return cached.pdf;
     const requestId = randomUUID();
     const claimed = await sql`INSERT INTO balikovna_preview_labels (order_number, request_id)
         SELECT ${key}, ${requestId} FROM orders WHERE order_number = ${number} AND shipping_status = 'ready'
@@ -564,7 +569,16 @@ export async function previewLabelForOrder(number, createLabel, separateSample =
               r.payment_intent_id = orders.stripe_payment_intent_id AND r.payment_test_mode = orders.payment_test_mode)
         ON CONFLICT DO NOTHING RETURNING order_number`;
     if (!claimed.length) return null;
-    const { file, tracking } = await createLabel(requestId);
+    let label;
+    try {
+        label = await createLabel(requestId);
+    } catch (error) {
+        if (error.rejected) {
+            await sql`DELETE FROM balikovna_preview_labels WHERE order_number = ${key} AND request_id = ${requestId} AND tracking IS NULL AND pdf IS NULL`;
+        }
+        throw error;
+    }
+    const { file, tracking } = label;
     await sql`UPDATE balikovna_preview_labels SET pdf = ${file}, tracking = ${tracking} WHERE order_number = ${key}`;
     return file;
 }

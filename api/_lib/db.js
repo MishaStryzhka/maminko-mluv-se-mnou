@@ -545,6 +545,11 @@ export async function previewLabelForOrder(number, createLabel) {
         order_number text PRIMARY KEY, pdf text, tracking text
     )`;
     const [cached] = await sql`SELECT pdf FROM balikovna_preview_labels WHERE order_number = ${number}`;
+    if (cached && !cached.pdf) {
+        const error = new Error('Check previous request before resubmitting');
+        error.code = 'LABEL_PENDING_RECONCILIATION';
+        throw error;
+    }
     if (cached) return cached.pdf;
     const claimed = await sql`INSERT INTO balikovna_preview_labels (order_number)
         SELECT order_number FROM orders WHERE order_number = ${number} AND shipping_status = 'ready'

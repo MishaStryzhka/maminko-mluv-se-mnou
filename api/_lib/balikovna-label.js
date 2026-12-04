@@ -37,6 +37,7 @@ export async function createTestLabel() {
     });
     if (!response.ok) {
         const error = new Error('Carrier request failed');
+        error.code = 'BALIKOVNA_HTTP_' + response.status;
         error.rejected = [400, 401, 403].includes(response.status);
         throw error;
     }
@@ -44,7 +45,10 @@ export async function createTestLabel() {
     const file = header?.responsePrintParams?.file;
     const tracking = header?.resultParcelData?.[0]?.parcelCode;
     if (typeof file !== 'string' || !Buffer.from(file, 'base64').subarray(0, 5).equals(Buffer.from('%PDF-')) || !tracking) {
-        throw new Error('Carrier label unavailable');
+        const error = new Error('Carrier label unavailable');
+        const code = header?.resultParcelData?.[0]?.parcelStateResponse?.[0]?.responseCode ?? header?.resultHeader?.responseCode;
+        error.code = Number.isInteger(code) ? 'BALIKOVNA_RESULT_' + code : 'BALIKOVNA_NO_PDF';
+        throw error;
     }
     return { file, tracking };
 }

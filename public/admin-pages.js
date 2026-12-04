@@ -504,13 +504,18 @@ function trackingCell(order) {
                     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Order-Action': 'print-label' },
                     body: JSON.stringify({ orderNumber: order.orderNumber }),
                 });
-                if (!response.ok) throw new Error();
+                if (!response.ok) {
+                    const { error } = await readJson(response);
+                    if (error === 'LABEL_PENDING_RECONCILIATION') throw new Error('Čeká se na ověření předchozího podání. Další zásilka nebyla vytvořena.');
+                    if (/^BALIKOVNA_(HTTP_\d{3}|RESULT_\d+|NO_PDF)$/.test(error)) throw new Error('Balíkovna nevrátila štítek (' + error + ').');
+                    throw new Error();
+                }
                 const url = URL.createObjectURL(await response.blob());
                 preview.location.replace(url);
                 setTimeout(() => URL.revokeObjectURL(url), 300000);
-            } catch {
+            } catch (error) {
                 preview.close();
-                showMessage(document.querySelector('#shipping-result'), 'Testovací štítek není dostupný. Zkontrolujte stav požadavku u Balíkovny.');
+                showMessage(document.querySelector('#shipping-result'), error.message || 'Testovací štítek není dostupný. Zkontrolujte stav požadavku u Balíkovny.');
             } finally {
                 print.disabled = false;
             }

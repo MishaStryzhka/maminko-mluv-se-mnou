@@ -1,3 +1,5 @@
+import { createTestLabel, testLabelsEnabled } from './_lib/balikovna-label.js';
+import { previewLabelForOrder } from './_lib/db.js';
 import { getAdminSession } from './_lib/admin-auth.js';
 import { randomUUID } from 'node:crypto';
 import { claimPaidConfirmation, releaseConfirmationClaim, markConfirmationSent, markOrderShipped, removeOrderFromAdmin, listOrdersForAdmin } from './_lib/db.js';
@@ -84,6 +86,16 @@ export default async function handler(req, res) {
                 return removed ? res.status(200).json({ removed }) : res.status(409).json({ error: 'ORDER_NOT_REMOVABLE' });
             }
             if (!['admin', 'sales'].includes(user.role)) return res.status(403).json({ error: 'FORBIDDEN' });
+            if (req.headers['x-order-action'] === 'print-label') {
+                if (!testLabelsEnabled()) return res.status(503).json({ error: 'LABEL_DISABLED' });
+                const number = req.body?.orderNumber;
+                if (typeof number !== 'string' || !/^MAM-[A-Z0-9-]{1,55}$/.test(number)) return res.status(400).end();
+                const file = await previewLabelForOrder(number, createTestLabel);
+                if (!file) return res.status(409).json({ error: 'CHECK_LABEL_STATUS' });
+                res.setHeader('Content-Type', 'application/pdf');
+                res.setHeader('Content-Disposition', `inline; filename="TEST-${number}.pdf"`);
+                return res.status(200).send(Buffer.from(file, 'base64'));
+            }
             if (req.headers['x-order-action'] === 'mark-shipped') {
                 const { orderNumber, trackingNumber } = req.body || {};
                 if (typeof orderNumber !== 'string' || !orderNumber || orderNumber.length > 64 ||
@@ -123,7 +135,7 @@ export default async function handler(req, res) {
 
         const limit = Number(req.query?.limit || 100);
         const rows = await listOrdersForAdmin(limit);
-        return res.status(200).json({ orders: rows.map(mapOrder) });
+        return res.status(200).json({ orders: rows.map(mapOrder), testLabels: testLabelsEnabled() && user.role !== 'accountant' });
     } catch (error) {
         console.error('Admin orders failed', /^[A-Z0-9_]+$/.test(error?.code || '') ? error.code : 'ADMIN_ORDERS_FAILED');
         if (error?.code === 'DATABASE_NOT_CONFIGURED') {

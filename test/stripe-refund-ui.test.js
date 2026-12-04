@@ -344,3 +344,13 @@ test('Customer review states display unknown rather than a definitive zero in bo
         }
     }
 });
+
+test('Preview offers a printable test label on the ready shipment without allowing test dispatch', () => {
+    const { api, nodes } = adminUi();
+    api.state.testLabels = true;
+    api.state.orders = [adminOrder({ payment: { testMode: true } })];
+    api.renderShippingPage();
+    const row = nodes['#shipping-body'].children[0];
+    assert.match(row.children[5].textContent, /Vytisknout štítek \(test\)/);
+    assert.doesNotMatch(row.children[5].textContent, /Zadat podací číslo/);
+});

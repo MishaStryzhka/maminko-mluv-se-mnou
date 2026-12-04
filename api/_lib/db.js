@@ -536,3 +536,30 @@ export async function listOrdersForAdmin(limit = 100, options = {}) {
         LIMIT ${safeLimit}
     `;
 }
+
+// Keep sandbox labels separate from order fulfilment and live tracking numbers.
+export async function previewLabelForOrder(number, createLabel) {
+    await ensureSchema();
+    const sql = getSql();
+    await sql`CREATE TABLE IF NOT EXISTS balikovna_preview_labels (
+        order_number text PRIMARY KEY, pdf text, tracking text
+    )`;
+    const [cached] = await sql`SELECT pdf FROM balikovna_preview_labels WHERE order_number = ${number}`;
+    if (cached) return cached.pdf;
+    const claimed = await sql`INSERT INTO balikovna_preview_labels (order_number)
+        SELECT order_number FROM orders WHERE order_number = ${number} AND shipping_status = 'ready'
+          AND payment_status = 'paid' AND NOT stripe_refund_hold AND stripe_refunds = '{}'::jsonb
+          AND NOT EXISTS (SELECT 1 FROM stripe_refund_evidence r WHERE
+              r.payment_intent_id = orders.stripe_payment_intent_id AND r.payment_test_mode = orders.payment_test_mode)
+        ON CONFLICT DO NOTHING RETURNING order_number`;
+    if (!claimed.length) return null;
+    try {
+        const { file, tracking } = await createLabel();
+        await sql`UPDATE balikovna_preview_labels SET pdf = ${file}, tracking = ${tracking} WHERE order_number = ${number}`;
+        return file;
+    } catch (error) {
+        // A timeout may follow a successful submission. Keep the claim for reconciliation.
+        if (error.rejected) await sql`DELETE FROM balikovna_preview_labels WHERE order_number = ${number} AND pdf IS NULL`;
+        throw error;
+    }
+}

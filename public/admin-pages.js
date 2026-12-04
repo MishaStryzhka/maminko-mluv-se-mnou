@@ -258,6 +258,7 @@ async function loadOrders(renderer) {
         return;
     }
     if (!response.ok) throw new Error('Objednávky se nepodařilo načíst.');
+    state.testLabels = data.testLabels === true;
     state.orders = Array.isArray(data.orders) ? data.orders : [];
     renderer();
 }
@@ -436,8 +437,13 @@ function renderOrderDetail(order) {
     detail.classList.add('open');
 }
 
+function visibleInReadyQueue(order) {
+    return readyToShip(order) || (state.testLabels && order.payment?.testMode && wasPaid(order) &&
+        order.shipping?.status === 'ready' && !order.payment?.refund?.hold);
+}
+
 function trackingCell(order) {
-    if (!readyToShip(order)) return cell(order.shipping?.trackingNumber, order.shipping?.shippedAt ? dateLabel(order.shipping.shippedAt) : '');
+    if (!visibleInReadyQueue(order)) return cell(order.shipping?.trackingNumber, order.shipping?.shippedAt ? dateLabel(order.shipping.shippedAt) : '');
     const td = document.createElement('td');
     const form = document.createElement('form');
     form.className = 'dispatch-form';
@@ -478,7 +484,40 @@ function trackingCell(order) {
     const summary = document.createElement('summary');
     summary.textContent = 'Zadat podací číslo';
     disclosure.append(summary, form);
-    td.appendChild(disclosure);
+    if (state.testLabels) {
+        const print = document.createElement('button');
+        print.type = 'button';
+        print.className = 'detail-button';
+        print.textContent = 'Vytisknout štítek (test)';
+        print.addEventListener('click', async () => {
+            const preview = window.open('about:blank', '_blank');
+            if (!preview) {
+                showMessage(document.querySelector('#shipping-result'), 'Pro otevření PDF povolte nové okno.');
+                return;
+            }
+            preview.opener = null;
+            preview.document.title = 'Testovací štítek';
+            preview.document.body.textContent = 'Připravujeme testovací štítek…';
+            print.disabled = true;
+            try {
+                const response = await fetch('/api/admin-orders', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Order-Action': 'print-label' },
+                    body: JSON.stringify({ orderNumber: order.orderNumber }),
+                });
+                if (!response.ok) throw new Error();
+                const url = URL.createObjectURL(await response.blob());
+                preview.location.replace(url);
+                setTimeout(() => URL.revokeObjectURL(url), 300000);
+            } catch {
+                preview.close();
+                showMessage(document.querySelector('#shipping-result'), 'Testovací štítek není dostupný. Zkontrolujte stav požadavku u Balíkovny.');
+            } finally {
+                print.disabled = false;
+            }
+        });
+        td.appendChild(print);
+    }
+    if (readyToShip(order)) td.appendChild(disclosure);
     return td;
 }
 
@@ -490,7 +529,7 @@ shippingFilters.forEach(button => button.addEventListener('click', () => {
 }));
 
 function renderShippingPage() {
-    const ready = state.orders.filter(readyToShip).length;
+    const ready = state.orders.filter(visibleInReadyQueue).length;
     const sent = state.orders.filter((order) => order.shipping?.status === 'sent').length;
     const delivered = state.orders.filter((order) => order.shipping?.status === 'delivered').length;
     setText('#ship-ready', ready);
@@ -502,7 +541,7 @@ function renderShippingPage() {
     if (!body) return;
     body.replaceChildren();
     const orders = state.orders.filter(order => state.shippingFilter === 'ready'
-        ? readyToShip(order) : order.shipping?.status === state.shippingFilter);
+        ? visibleInReadyQueue(order) : order.shipping?.status === state.shippingFilter);
     const hint = document.querySelector('#dispatch-hint');
     if (hint) hint.hidden = state.shippingFilter !== 'ready';
     if (empty) empty.hidden = orders.length > 0;

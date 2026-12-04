@@ -1,0 +1,50 @@
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+
+export function testLabelsEnabled() {
+    return process.env.VERCEL_ENV === 'preview' &&
+        Boolean(process.env.BALIKOVNA_TEST_TOKEN && process.env.BALIKOVNA_TEST_SECRET);
+}
+
+// Preview must never send customer or order data to the carrier.
+export async function createTestLabel() {
+    const body = JSON.stringify({
+        parcelServiceHeader: {
+            parcelServiceHeaderCom: {
+                transmissionDate: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Prague' }).format(new Date()),
+                customerID: 'U066', postCode: '10003',
+            },
+            senderAddress: { companyName: 'Maminko TEST', street: 'Testovací', houseNumber: '1', city: 'Praha', zipCode: '10000' },
+            printParams: { idForm: 101 },
+        },
+        parcelServiceData: {
+            parcelParams: { recordID: randomUUID(), prefixParcelCode: 'NB', weight: '0.5', notePrint: 'TEST - NEODESILAT' },
+            parcelServices: ['S'],
+            parcelAddress: { firstName: 'Test', surname: 'Testovací', emailAddress: 'test@example.invalid',
+                address: { zipCode: '19080' } },
+        },
+    });
+    const hash = createHash('sha256').update(body).digest('hex');
+    const time = String(Math.floor(Date.now() / 1000));
+    const nonce = randomUUID();
+    const key = Buffer.from(process.env.BALIKOVNA_TEST_SECRET, 'base64');
+    const signature = createHmac('sha256', key).update([hash, time, nonce].join(';')).digest('base64');
+    const response = await fetch('https://b2b-test.postaonline.cz:444/restservices/ZSKService/v1/parcelService', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(25000),
+        headers: { 'Content-Type': 'application/json', 'Api-Token': process.env.BALIKOVNA_TEST_TOKEN,
+            'Authorization-Content-SHA256': hash, 'Authorization-Timestamp': time,
+            Authorization: `CP-HMAC-SHA256 nonce="${nonce}", signature="${signature}"` },
+        body,
+    });
+    if (!response.ok) {
+        const error = new Error('Carrier request failed');
+        error.rejected = [400, 401, 403].includes(response.status);
+        throw error;
+    }
+    const header = (await response.json()).responseHeader;
+    const file = header?.responsePrintParams?.file;
+    const tracking = header?.resultParcelData?.[0]?.parcelCode;
+    if (typeof file !== 'string' || !Buffer.from(file, 'base64').subarray(0, 5).equals(Buffer.from('%PDF-')) || !tracking) {
+        throw new Error('Carrier label unavailable');
+    }
+    return { file, tracking };
+}

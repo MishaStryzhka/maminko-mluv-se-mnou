@@ -46,6 +46,18 @@
             </section>
         </div>
     </main>
+    <dialog id="shipping-label" aria-labelledby="label-title">
+        <header><div><h2 id="label-title">Testovací štítek</h2><small id="label-order"></small></div>
+            <button type="button" class="detail-button" id="label-close" aria-label="Zavřít" autofocus>×</button>
+        </header>
+        <p id="label-status" role="status"></p>
+        <iframe id="label-frame" title="Náhled přepravního štítku" hidden></iframe>
+        <footer>
+            <a id="label-download" class="detail-button" hidden>Stáhnout PDF</a>
+            <button type="button" id="label-share" class="detail-button" hidden>Sdílet PDF</button>
+            <button type="button" id="label-print" class="primary-action" disabled>Vytisknout</button>
+        </footer>
+    </dialog>
     <script src="/admin-pages.js"></script>
     <script src="/admin-loader.js"></script>
 </body>

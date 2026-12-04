@@ -66,3 +66,19 @@
 #promotion-fields label { display: inline-flex; align-items: center; gap: 8px; }
 #promotion-fields input[type=number] { width: 5em; padding: 8px; border: 1px solid #ddd2e5; border-radius: 8px; }
 #promotion-form input { accent-color: #6f589c; }
+
+#shipping-label {
+    width: min(44rem, calc(100% - 24px)); max-height: 94dvh; box-sizing: border-box;
+    padding: 0; border: 1px solid var(--line); border-radius: 18px; color: inherit;
+    box-shadow: 0 24px 72px #231b3933;
+}
+#shipping-label::backdrop { background: rgb(32 24 45 / 62%); }
+#shipping-label header, #shipping-label footer { display: flex; align-items: center; gap: 10px; padding: 14px 20px; }
+#shipping-label header { justify-content: space-between; }
+#shipping-label h2 { margin: 0 0 3px; font-size: 21px; }
+#label-close { min-width: 40px; min-height: 40px; font: 24px/1 Arial, sans-serif; }
+#label-frame { width: 100%; height: min(66dvh, 43rem); border: 0; background: #f4f2f5; }
+#shipping-label footer { justify-content: flex-end; flex-wrap: wrap; border-top: 1px solid var(--line); }
+#shipping-label [hidden], #label-status:empty { display: none; }
+#label-status { margin: 12px 20px 20px; }
+#label-print:disabled { opacity: .55; }

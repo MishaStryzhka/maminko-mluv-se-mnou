@@ -491,19 +491,38 @@ function trackingCell(order) {
         let separateSample = false;
         print.textContent = 'Vytisknout štítek (test)';
         print.addEventListener('click', async () => {
-            const preview = window.open('about:blank', '_blank');
-            if (!preview) {
-                showMessage(document.querySelector('#shipping-result'), 'Pro otevření PDF povolte nové okno.');
-                return;
-            }
-            preview.opener = null;
-            preview.document.title = 'Testovací štítek';
-            preview.document.body.textContent = 'Připravujeme testovací štítek…';
+            const dialog = document.querySelector('#shipping-label');
+            const frame = dialog.querySelector('#label-frame');
+            const status = dialog.querySelector('#label-status');
+            const download = dialog.querySelector('#label-download');
+            const share = dialog.querySelector('#label-share');
+            const printPdf = dialog.querySelector('#label-print');
+            const session = new AbortController();
+            let url;
+            dialog.querySelector('#label-order').textContent = order.orderNumber;
+            status.textContent = 'Načítáme štítek…';
+            dialog.querySelector('#label-close').onclick = () => dialog.close();
+            dialog.addEventListener('close', () => {
+                session.abort();
+                frame.onload = null;
+                frame.removeAttribute('src');
+                frame.hidden = true;
+                share.hidden = true;
+                share.onclick = null;
+                printPdf.disabled = true;
+                printPdf.onclick = null;
+                download.hidden = true;
+                download.removeAttribute('href');
+                if (url) URL.revokeObjectURL(url);
+                print.disabled = false;
+                print.focus();
+            }, { once: true });
+            dialog.showModal();
             print.disabled = true;
             try {
                 const response = await fetch('/api/admin-orders', {
                     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Order-Action': 'print-label' },
-                    body: JSON.stringify({ orderNumber: order.orderNumber, separateSample }),
+                    body: JSON.stringify({ orderNumber: order.orderNumber, separateSample }), signal: session.signal,
                 });
                 if (!response.ok) {
                     const { error } = await readJson(response);
@@ -516,14 +535,40 @@ function trackingCell(order) {
                     if (/^BALIKOVNA_(HTTP_\d{3}|RESULT_\d+|NO_PDF)$/.test(error)) throw new Error('Balíkovna nevrátila štítek (' + error + ').');
                     throw new Error();
                 }
-                const url = URL.createObjectURL(await response.blob());
-                preview.location.replace(url);
-                setTimeout(() => URL.revokeObjectURL(url), 300000);
+                const blob = await response.blob();
+                if (session.signal.aborted || !dialog.open) return;
+                const file = new File([blob], 'TEST-' + order.orderNumber + '.pdf', { type: 'application/pdf' });
+                url = URL.createObjectURL(file);
+                download.href = url;
+                download.download = file.name;
+                download.hidden = false;
+                share.hidden = false;
+                share.onclick = async () => {
+                    if (!navigator.canShare?.({ files: [file] })) {
+                        download.click();
+                        status.textContent = 'PDF bylo připraveno ke stažení. Můžete ho přiložit ke zprávě.';
+                        return;
+                    }
+                    try {
+                        await navigator.share({ files: [file], title: 'Testovací štítek ' + order.orderNumber });
+                    } catch (error) {
+                        if (error.name !== 'AbortError' && !session.signal.aborted) status.textContent = 'Pro sdílení si stáhněte PDF.';
+                    }
+                };
+                printPdf.onclick = () => {
+                    try {
+                        frame.contentWindow.focus();
+                        frame.contentWindow.print();
+                    } catch {
+                        status.textContent = 'Stáhněte PDF a vytiskněte ho v prohlížeči PDF.';
+                    }
+                };
+                frame.onload = () => { printPdf.disabled = false; };
+                frame.hidden = false;
+                frame.src = url;
+                status.textContent = '';
             } catch (error) {
-                preview.close();
-                showMessage(document.querySelector('#shipping-result'), error.message || 'Testovací štítek není dostupný. Zkontrolujte stav požadavku u Balíkovny.');
-            } finally {
-                print.disabled = false;
+                if (!session.signal.aborted) status.textContent = error.message || 'Testovací štítek není dostupný. Zkontrolujte stav požadavku u Balíkovny.';
             }
         });
         td.appendChild(print);
